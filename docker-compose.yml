@@ -1,0 +1,87 @@
+name: shoplab
+
+x-build: &build
+  context: .
+  dockerfile: services/Dockerfile
+
+services:
+  gateway:
+    build:
+      <<: *build
+      args: { SERVICE: gateway, GIT_SHA: "${GIT_SHA:-dev}" }
+    environment:
+      ORDERS_URL: http://orders:8000
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+    ports: ["8080:8000"]
+    depends_on: [orders, otel-collector]
+    mem_limit: 192m
+
+  orders:
+    build:
+      <<: *build
+      args: { SERVICE: orders, GIT_SHA: "${GIT_SHA:-dev}" }
+    environment:
+      INVENTORY_URL: http://inventory:8000
+      REDIS_HOST: redis
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+    depends_on: [inventory, redis, otel-collector]
+    mem_limit: 192m
+
+  inventory:
+    build:
+      <<: *build
+      args: { SERVICE: inventory, GIT_SHA: "${GIT_SHA:-dev}" }
+    environment:
+      DATABASE_URL: postgresql://shop:shop@postgres:5432/shop
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+    depends_on:
+      postgres: { condition: service_healthy }
+      otel-collector: { condition: service_started }
+    mem_limit: 192m
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: shop
+      POSTGRES_PASSWORD: shop
+      POSTGRES_DB: shop
+    volumes:
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shop -d shop"]
+      interval: 3s
+      retries: 20
+    mem_limit: 256m
+
+  redis:
+    image: redis:7-alpine
+    mem_limit: 64m
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.116.1
+    command: ["--config=/etc/otel/config.yaml"]
+    volumes:
+      - ./otel-collector.yaml:/etc/otel/config.yaml:ro
+    depends_on: [jaeger]
+    mem_limit: 256m
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    ports: ["16686:16686"]
+    mem_limit: 512m
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports: ["9090:9090"]
+    mem_limit: 512m
+
+  loadgen:
+    image: python:3.12-slim
+    profiles: ["load"]
+    volumes:
+      - ./loadgen/load.py:/load.py:ro
+    command: sh -c "pip install -q httpx==0.28.1 && python /load.py"
+    depends_on: [gateway]
+    mem_limit: 128m
